@@ -19,6 +19,7 @@ import com.example.lunielanime.data.db.AppDatabase
 import com.example.lunielanime.data.network.RetrofitClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -66,22 +67,43 @@ class DownloadWorker(
         try {
             val client = OkHttpClient.Builder()
                 .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
-                .writeTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(300, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(300, java.util.concurrent.TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
 
-            // Intentar descargar desde streamUrl directa si es MP4/servidor directo, o usar proxy del servidor si falla
-            var response = tryFetchUrl(client, streamUrl)
-            if (response == null || !response.isSuccessful) {
-                Log.d("DownloadWorker", "Fallo descarga directa desde streamUrl. Intentando proxy stream-download...")
-                val encodedUrl = URLEncoder.encode(episodeUrl, "UTF-8")
-                val proxyUrl = "${RetrofitClient.BASE_URL}/api/v1/anime/stream-download?url=$encodedUrl"
-                response = tryFetchUrl(client, proxyUrl)
+            val encodedEpisodeUrl = URLEncoder.encode(episodeUrl, "UTF-8")
+            val encodedServer = URLEncoder.encode(serverName, "UTF-8")
+            val proxyUrl = "${RetrofitClient.BASE_URL}/api/v1/anime/stream-download?url=$encodedEpisodeUrl&server=$encodedServer"
+
+            var response: Response? = null
+
+            // 1. Si streamUrl es un enlace .mp4 directo (y NO una pagina de embed HTML), intentamos la URL directa primero
+            val isDirectMp4Link = streamUrl.contains(".mp4", ignoreCase = true) && !streamUrl.contains("embed", ignoreCase = true)
+            if (isDirectMp4Link) {
+                Log.d("DownloadWorker", "Probando descarga directa desde MP4: $streamUrl")
+                val resCandidate = tryFetchUrl(client, streamUrl)
+                if (resCandidate != null && resCandidate.isSuccessful && isValidVideoResponse(resCandidate)) {
+                    response = resCandidate
+                } else {
+                    resCandidate?.close()
+                }
+            }
+
+            // 2. Si no es enlace directo valido, pasamos por el resolvedor de stream-download del backend (Puppeteer/Extractors)
+            if (response == null) {
+                Log.d("DownloadWorker", "Solicitando stream de video al backend: $proxyUrl")
+                val resCandidate = tryFetchUrl(client, proxyUrl)
+                if (resCandidate != null && resCandidate.isSuccessful && isValidVideoResponse(resCandidate)) {
+                    response = resCandidate
+                } else {
+                    resCandidate?.close()
+                }
             }
 
             if (response == null || !response.isSuccessful) {
+                Log.e("DownloadWorker", "No se pudo obtener un stream de video valido para $episodeTitle")
                 downloadDao.markFailedWithServer(episodeUrl, "FAILED", serverName)
                 showFailedNotification(notificationManager, notificationId, animeTitle, episodeTitle)
                 return Result.failure()
@@ -95,6 +117,8 @@ class DownloadWorker(
             val fileName = "$safeAnime - $safeEpisode.mp4"
 
             var finalPath = ""
+            var createdUri: Uri? = null
+            var createdFile: File? = null
             var outputStream: OutputStream? = null
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -106,10 +130,10 @@ class DownloadWorker(
                 }
 
                 val resolver = applicationContext.contentResolver
-                val uri: Uri? = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                if (uri != null) {
-                    outputStream = resolver.openOutputStream(uri)
-                    finalPath = uri.toString()
+                createdUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                if (createdUri != null) {
+                    outputStream = resolver.openOutputStream(createdUri)
+                    finalPath = createdUri.toString()
                 } else {
                     throw Exception("No se pudo crear entrada en MediaStore")
                 }
@@ -120,12 +144,12 @@ class DownloadWorker(
                 )
                 if (!publicDir.exists()) publicDir.mkdirs()
 
-                val file = File(publicDir, fileName)
-                finalPath = file.absolutePath
-                outputStream = FileOutputStream(file)
+                createdFile = File(publicDir, fileName)
+                finalPath = createdFile.absolutePath
+                outputStream = FileOutputStream(createdFile)
             }
 
-            val buffer = ByteArray(8192)
+            val buffer = ByteArray(16384)
             var bytesRead: Long = 0
             var lastUpdate = 0L
 
@@ -159,6 +183,15 @@ class DownloadWorker(
                 }
             }
 
+            // Validar tamaño minimo del archivo guardado (minimo 100 KB para un video real)
+            if (bytesRead < 100000) {
+                Log.e("DownloadWorker", "Descarga corrupta/incompleta ($bytesRead bytes). Eliminando archivo...")
+                cleanCorruptFile(createdUri, createdFile)
+                downloadDao.markFailedWithServer(episodeUrl, "FAILED", serverName)
+                showFailedNotification(notificationManager, notificationId, animeTitle, episodeTitle)
+                return Result.failure()
+            }
+
             // Escanear archivo en Android para actualizar Galeria/Archivos
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && finalPath.startsWith("/")) {
                 MediaScannerConnection.scanFile(
@@ -189,11 +222,35 @@ class DownloadWorker(
         }
     }
 
-    private fun tryFetchUrl(client: OkHttpClient, url: String): okhttp3.Response? {
+    private fun isValidVideoResponse(response: Response): Boolean {
+        val contentType = (response.header("Content-Type") ?: "").lowercase()
+        if (contentType.contains("text/html") || contentType.contains("application/json")) {
+            return false
+        }
+        val contentLength = response.body?.contentLength() ?: -1
+        if (contentLength in 1..99999) {
+            return false // Menos de 100 KB es una pagina HTML o mensaje de error
+        }
+        return true
+    }
+
+    private fun cleanCorruptFile(uri: Uri?, file: File?) {
+        try {
+            if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                applicationContext.contentResolver.delete(uri, null, null)
+            } else file?.let {
+                if (it.exists()) it.delete()
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun tryFetchUrl(client: OkHttpClient, url: String): Response? {
         return try {
             val reqBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
             if (url.contains(RetrofitClient.BASE_URL)) {
                 reqBuilder.header("x-api-key", RetrofitClient.API_KEY)
