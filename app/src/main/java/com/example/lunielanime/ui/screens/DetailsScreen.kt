@@ -1211,10 +1211,13 @@ fun WebViewVideoPlayer(
                         override fun shouldOverrideUrlLoading(view: WebView?, requestUrl: String?): Boolean {
                             if (requestUrl == null) return false
 
-                            // Permitir libremente listas de reproduccion HLS (.m3u8), segmentos (.ts) y dominios de video CDN
+                            // Permitir libremente reproduccion HLS (.m3u8), segmentos (.ts), dominios de AnimeAV1 (animeav1, zilla, player) y CDN
                             if (requestUrl.endsWith(".m3u8", ignoreCase = true) || 
                                 requestUrl.endsWith(".ts", ignoreCase = true) || 
                                 requestUrl.contains("hls", ignoreCase = true) ||
+                                requestUrl.contains("animeav1", ignoreCase = true) ||
+                                requestUrl.contains("zilla", ignoreCase = true) ||
+                                requestUrl.contains("player", ignoreCase = true) ||
                                 requestUrl.contains("cdn", ignoreCase = true)) {
                                 return false
                             }
@@ -1230,7 +1233,7 @@ fun WebViewVideoPlayer(
                             if (targetUri.host != null && newUri.host != null) {
                                 val targetHost = targetUri.host!!.replace("www.", "")
                                 val newHost = newUri.host!!.replace("www.", "")
-                                if (!newHost.contains(targetHost) && !targetHost.contains(newHost) && !url.contains(".m3u8")) {
+                                if (!newHost.contains(targetHost) && !targetHost.contains(newHost) && !url.contains(".m3u8") && !url.contains("animeav1")) {
                                     return true // Bloquear redirects emergentes
                                 }
                             }
