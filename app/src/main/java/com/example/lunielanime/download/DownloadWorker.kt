@@ -79,10 +79,14 @@ class DownloadWorker(
 
             var response: Response? = null
 
-            // 1. Si streamUrl es un enlace .mp4 directo (y NO una pagina de embed HTML), intentamos la URL directa primero
-            val isDirectMp4Link = streamUrl.contains(".mp4", ignoreCase = true) && !streamUrl.contains("embed", ignoreCase = true)
+            // 1. Si streamUrl es un enlace de descarga directa (MP4, Pixeldrain API, etc.) y NO un player embed, descargar directamente omitiendo el VPS
+            val isDirectMp4Link = (streamUrl.contains(".mp4", ignoreCase = true) || 
+                                   streamUrl.contains("pixeldrain.com/api/file", ignoreCase = true) ||
+                                   streamUrl.contains("download", ignoreCase = true)) && 
+                                  !streamUrl.contains("embed", ignoreCase = true)
+
             if (isDirectMp4Link) {
-                Log.d("DownloadWorker", "Probando descarga directa desde MP4: $streamUrl")
+                Log.d("DownloadWorker", "Intentando descarga directa sin VPS desde: $streamUrl")
                 val resCandidate = tryFetchUrl(client, streamUrl)
                 if (resCandidate != null && resCandidate.isSuccessful && isValidVideoResponse(resCandidate)) {
                     response = resCandidate
@@ -149,7 +153,8 @@ class DownloadWorker(
                 outputStream = FileOutputStream(createdFile)
             }
 
-            val buffer = ByteArray(16384)
+            // Buffer ampliado a 128 KB (131072 bytes) para maximizar la velocidad I/O y reducir sobrecarga de CPU
+            val buffer = ByteArray(131072)
             var bytesRead: Long = 0
             var lastUpdate = 0L
 
