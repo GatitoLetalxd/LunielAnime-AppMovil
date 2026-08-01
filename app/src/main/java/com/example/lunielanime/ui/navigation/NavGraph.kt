@@ -114,6 +114,7 @@ fun NavGraph(
         composable(Screen.Downloads.route) {
             DownloadsScreen(
                 downloadViewModel = downloadViewModel,
+                animeViewModel = animeViewModel,
                 onPlayLocalFile = { localPath ->
                     val encodedPath = Base64.encodeToString(localPath.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP)
                     navController.navigate(Screen.Player.createRoute(encodedPath, "local", 0f))

@@ -1,6 +1,7 @@
 package com.example.lunielanime.ui.viewmodel
 
 import android.app.Application
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.Data
@@ -8,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.lunielanime.data.db.AppDatabase
 import com.example.lunielanime.data.db.DownloadEntity
+import com.example.lunielanime.download.DownloadServerResolver
 import com.example.lunielanime.download.DownloadWorker
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,9 +33,13 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
         animeTitle: String,
         episodeTitle: String,
         animeUrl: String,
-        streamUrl: String
+        streamUrl: String,
+        serverName: String = "MP4"
     ) {
         viewModelScope.launch {
+            val existing = downloadDao.getDownload(episodeUrl)
+            val failedServers = existing?.failedServers
+
             val download = DownloadEntity(
                 episodeUrl = episodeUrl,
                 animeTitle = animeTitle,
@@ -41,7 +47,9 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                 animeUrl = animeUrl,
                 localFilePath = null,
                 progress = 0,
-                status = "PENDING"
+                status = "PENDING",
+                lastServer = serverName,
+                failedServers = failedServers
             )
             downloadDao.insert(download)
 
@@ -50,6 +58,7 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
                 .putString("streamUrl", streamUrl)
                 .putString("animeTitle", animeTitle)
                 .putString("episodeTitle", episodeTitle)
+                .putString("serverName", serverName)
                 .build()
 
             val workRequest = OneTimeWorkRequestBuilder<DownloadWorker>()
@@ -60,15 +69,63 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun retryDownloadWithSecondaryServer(
+        download: DownloadEntity,
+        animeViewModel: AnimeViewModel
+    ) {
+        viewModelScope.launch {
+            Toast.makeText(getApplication(), "Buscando servidor secundario para reintentar...", Toast.LENGTH_SHORT).show()
+            animeViewModel.getEpisodeLinks(download.episodeUrl)
+                .onSuccess { servers ->
+                    val failedList = download.failedServers?.split(",")?.map { it.trim() } ?: emptyList()
+                    val secondaryServer = DownloadServerResolver.selectBestServer(servers, failedList)
+
+                    if (secondaryServer != null) {
+                        Toast.makeText(
+                            getApplication(),
+                            "Reintentando con servidor: ${secondaryServer.server}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                        startDownload(
+                            episodeUrl = download.episodeUrl,
+                            animeTitle = download.animeTitle,
+                            episodeTitle = download.episodeTitle,
+                            animeUrl = download.animeUrl,
+                            streamUrl = secondaryServer.url,
+                            serverName = secondaryServer.server
+                        )
+                    } else {
+                        Toast.makeText(
+                            getApplication(),
+                            "No se encontraron más servidores alternativos para este episodio",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .onFailure {
+                    Toast.makeText(getApplication(), "Error al obtener servidores: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+
     fun deleteDownload(download: DownloadEntity) {
         viewModelScope.launch {
             downloadDao.delete(download.episodeUrl)
-            // Borrar el archivo del disco del dispositivo móvil
+            // Borrar el archivo si es una URI de archivo local o ruta fisica
             download.localFilePath?.let { path ->
                 try {
-                    val file = File(path)
-                    if (file.exists()) {
-                        file.delete()
+                    if (path.startsWith("/")) {
+                        val file = File(path)
+                        if (file.exists()) {
+                            file.delete()
+                        }
+                    } else if (path.startsWith("content://")) {
+                        try {
+                            getApplication<Application>().contentResolver.delete(android.net.Uri.parse(path), null, null)
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()

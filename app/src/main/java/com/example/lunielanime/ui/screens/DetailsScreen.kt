@@ -3,13 +3,15 @@ package com.example.lunielanime.ui.screens
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.net.Uri
-import android.util.Base64
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,11 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -48,8 +53,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.lunielanime.data.network.AnimeInfo
 import com.example.lunielanime.data.network.EpisodeInfo
 import com.example.lunielanime.data.network.VideoServer
+import com.example.lunielanime.download.DownloadServerResolver
 import com.example.lunielanime.ui.theme.*
 import com.example.lunielanime.ui.viewmodel.AnimeViewModel
 import com.example.lunielanime.ui.viewmodel.DownloadViewModel
@@ -76,6 +83,10 @@ fun DetailsScreen(
     var rangeStart by remember { mutableStateOf("") }
     var rangeEnd by remember { mutableStateOf("") }
 
+    // Estados para Selección Múltiple
+    var isSelectionMode by remember { mutableStateOf(false) }
+    val selectedEpisodeUrls = remember { mutableStateListOf<String>() }
+
     // Estados del reproductor integrado
     var activeEpisode by remember { mutableStateOf<EpisodeInfo?>(null) }
     var serversList by remember { mutableStateOf<List<VideoServer>>(emptyList()) }
@@ -83,15 +94,44 @@ fun DetailsScreen(
     var selectedServer by remember { mutableStateOf<VideoServer?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
 
+    // Permisos dinámicos para Android
+    val permissionsToRequest = remember {
+        val list = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            list.add(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            list.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        list.toTypedArray()
+    }
+
+    var pendingActionOnPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        pendingActionOnPermission?.invoke()
+        pendingActionOnPermission = null
+    }
+
+    val runWithPermissions: (() -> Unit) -> Unit = { action ->
+        if (permissionsToRequest.isEmpty()) {
+            action()
+        } else {
+            pendingActionOnPermission = action
+            permissionLauncher.launch(permissionsToRequest)
+        }
+    }
+
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
-    // Sincronizar el estado fullscreen con la rotación física del dispositivo
     LaunchedEffect(isLandscape, activeEpisode) {
         isFullscreen = isLandscape && activeEpisode != null
     }
 
-    // Manejar el cambio de orientación e insets de pantalla completa
     LaunchedEffect(isFullscreen) {
         activity?.let { act ->
             val window = act.window
@@ -107,7 +147,6 @@ fun DetailsScreen(
         }
     }
 
-    // Limpieza al salir de la pantalla
     DisposableEffect(Unit) {
         onDispose {
             activity?.let { act ->
@@ -125,7 +164,6 @@ fun DetailsScreen(
         selectedServer = null
         serversList = emptyList()
 
-        // Guardar progreso en el historial
         animeInfo?.let { info ->
             animeViewModel.updateWatchProgress(
                 animeUrl = animeUrl,
@@ -144,9 +182,7 @@ fun DetailsScreen(
                     selectedServer = servers.find { it.server.lowercase().contains("hls") && it.language == "sub" }
                         ?: servers.find { it.server.lowercase().contains("hls") && it.language == "dub" }
                         ?: servers.find { it.server.lowercase().contains("hls") }
-                        ?: servers.find { it.server.lowercase() == "yourupload" }
-                        ?: servers.find { it.server.lowercase() == "pdrain" }
-                        ?: servers.firstOrNull()
+                        ?: DownloadServerResolver.selectBestServer(servers)
                 }
                 .onFailure {
                     Toast.makeText(context, "Error al cargar servidores: ${it.message}", Toast.LENGTH_SHORT).show()
@@ -155,31 +191,57 @@ fun DetailsScreen(
         }
     }
 
-    fun downloadEpisode(episode: EpisodeInfo, info: com.example.lunielanime.data.network.AnimeInfo) {
-        scope.launch {
-            Toast.makeText(context, "Buscando enlace para ${episode.title}...", Toast.LENGTH_SHORT).show()
-            animeViewModel.getEpisodeLinks(episode.url)
-                .onSuccess { servers ->
-                    val preferred = servers.find { it.server.lowercase() == "yourupload" }
-                        ?: servers.find { it.server.lowercase() == "pdrain" }
-                        ?: servers.firstOrNull()
+    fun downloadEpisode(episode: EpisodeInfo, info: AnimeInfo) {
+        runWithPermissions {
+            scope.launch {
+                Toast.makeText(context, "Buscando servidor para ${episode.title}...", Toast.LENGTH_SHORT).show()
+                animeViewModel.getEpisodeLinks(episode.url)
+                    .onSuccess { servers ->
+                        val preferred = DownloadServerResolver.selectBestServer(servers)
 
-                    if (preferred != null) {
-                        downloadViewModel.startDownload(
-                            episodeUrl = episode.url,
-                            animeTitle = info.title,
-                            episodeTitle = episode.title,
-                            animeUrl = animeUrl,
-                            streamUrl = preferred.url
-                        )
-                        Toast.makeText(context, "Descarga iniciada: ${episode.title}", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "Servidores no disponibles para descarga", Toast.LENGTH_SHORT).show()
+                        if (preferred != null) {
+                            downloadViewModel.startDownload(
+                                episodeUrl = episode.url,
+                                animeTitle = info.title,
+                                episodeTitle = episode.title,
+                                animeUrl = animeUrl,
+                                streamUrl = preferred.url,
+                                serverName = preferred.server
+                            )
+                            Toast.makeText(context, "Descarga encolada (${preferred.server}): ${episode.title}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Servidores no disponibles para descarga", Toast.LENGTH_SHORT).show()
+                        }
                     }
+                    .onFailure {
+                        Toast.makeText(context, "Error al obtener servidores: ${it.message}", Toast.LENGTH_SHORT).show()
+                    }
+            }
+        }
+    }
+
+    fun downloadBatch(episodesToDownload: List<EpisodeInfo>, info: AnimeInfo) {
+        if (episodesToDownload.isEmpty()) return
+        runWithPermissions {
+            scope.launch {
+                Toast.makeText(context, "Encolando ${episodesToDownload.size} descargas...", Toast.LENGTH_SHORT).show()
+                episodesToDownload.forEach { ep ->
+                    animeViewModel.getEpisodeLinks(ep.url)
+                        .onSuccess { servers ->
+                            val preferred = DownloadServerResolver.selectBestServer(servers)
+                            if (preferred != null) {
+                                downloadViewModel.startDownload(
+                                    episodeUrl = ep.url,
+                                    animeTitle = info.title,
+                                    episodeTitle = ep.title,
+                                    animeUrl = animeUrl,
+                                    streamUrl = preferred.url,
+                                    serverName = preferred.server
+                                )
+                            }
+                        }
                 }
-                .onFailure {
-                    Toast.makeText(context, "Error al obtener servidores: ${it.message}", Toast.LENGTH_SHORT).show()
-                }
+            }
         }
     }
 
@@ -229,12 +291,8 @@ fun DetailsScreen(
                             .fillMaxSize()
                             .padding(if (isFullscreen) PaddingValues(0.dp) else innerPadding)
                     ) {
-                        // Contenido principal: se dibuja normal si NO estamos en fullscreen
                         if (!isFullscreen) {
-                            Column(
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                // Espacio reservado para el video arriba
+                            Column(modifier = Modifier.fillMaxSize()) {
                                 if (activeEpisode != null) {
                                     Spacer(
                                         modifier = Modifier
@@ -263,19 +321,17 @@ fun DetailsScreen(
                                     )
                                 }
 
-                                // Lista de detalles y capítulos
                                 LazyColumn(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
                                 ) {
                                     if (activeEpisode == null) {
-                                        // Banner y Portada original (solo si no se está reproduciendo)
                                         item {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(260.dp)
+                                                    .height(240.dp)
                                             ) {
                                                 AsyncImage(
                                                     model = ImageRequest.Builder(LocalContext.current)
@@ -294,7 +350,7 @@ fun DetailsScreen(
                                                         .background(
                                                             Brush.verticalGradient(
                                                                 colors = listOf(Color.Transparent, BackgroundDark),
-                                                                startY = 100f
+                                                                startY = 80f
                                                             )
                                                         )
                                                 )
@@ -327,7 +383,7 @@ fun DetailsScreen(
                                         Column(modifier = Modifier.padding(16.dp)) {
                                             Text(
                                                 text = info.title,
-                                                fontSize = 24.sp,
+                                                fontSize = 22.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 color = Color.White
                                             )
@@ -341,7 +397,7 @@ fun DetailsScreen(
                                                 Text(
                                                     text = info.type.uppercase(),
                                                     color = PrimaryCyan,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier
                                                         .border(1.dp, PrimaryCyan, RoundedCornerShape(4.dp))
@@ -350,7 +406,7 @@ fun DetailsScreen(
                                                 Text(
                                                     text = info.status,
                                                     color = Color.Green,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier
                                                         .border(1.dp, Color.Green, RoundedCornerShape(4.dp))
@@ -359,7 +415,7 @@ fun DetailsScreen(
                                                 Text(
                                                     text = info.provider,
                                                     color = SecondaryBlue,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier
                                                         .border(1.dp, SecondaryBlue, RoundedCornerShape(4.dp))
@@ -367,45 +423,99 @@ fun DetailsScreen(
                                                 )
                                             }
 
-                                            Spacer(modifier = Modifier.height(12.dp))
+                                            Spacer(modifier = Modifier.height(8.dp))
 
                                             Text(
                                                 text = info.synopsis,
                                                 color = TextSecondary,
-                                                fontSize = 14.sp,
-                                                lineHeight = 20.sp
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp
                                             )
 
-                                            Spacer(modifier = Modifier.height(20.dp))
+                                            Spacer(modifier = Modifier.height(16.dp))
 
                                             Text(
-                                                text = "Episodios",
-                                                fontSize = 18.sp,
+                                                text = "Gestión de Descargas",
+                                                fontSize = 16.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(bottom = 12.dp)
+                                                color = Color.White
                                             )
                                         }
                                     }
 
-                                    // Selector por Lotes (Batch Descarga)
+                                    // PANEL DE DESCARGAS (Botón Descargar Todo, Modo Selección, Rango)
                                     if (info.episodes.isNotEmpty()) {
                                         item {
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp)
                                                     .clip(RoundedCornerShape(12.dp))
                                                     .background(SurfaceDark)
                                                     .padding(12.dp)
                                             ) {
-                                                Text(
-                                                    text = "Descargar Lote",
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    // BOTÓN 1: Descargar Todo
+                                                    Button(
+                                                        onClick = {
+                                                            downloadBatch(info.episodes, info)
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.weight(1f).height(42.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Download,
+                                                            contentDescription = "Descargar Todo",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text(
+                                                            text = "Descargar Todo (${info.episodes.size})",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+
+                                                    // BOTÓN 2: Alternar Modo Selección Múltiple
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            isSelectionMode = !isSelectionMode
+                                                            if (!isSelectionMode) {
+                                                                selectedEpisodeUrls.clear()
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        colors = ButtonDefaults.outlinedButtonColors(
+                                                            contentColor = if (isSelectionMode) PrimaryCyan else Color.White
+                                                        ),
+                                                        border = androidx.compose.foundation.BorderStroke(
+                                                            1.dp,
+                                                            if (isSelectionMode) PrimaryCyan else BorderColor
+                                                        ),
+                                                        modifier = Modifier.height(42.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.SelectAll,
+                                                            contentDescription = "Seleccionar",
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = if (isSelectionMode) "Cancelar" else "Seleccionar",
+                                                            fontSize = 12.sp
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.height(10.dp))
+
+                                                // CAMPOS 3: Descargar por Rango (Desde / Hasta)
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -414,65 +524,66 @@ fun DetailsScreen(
                                                     OutlinedTextField(
                                                         value = rangeStart,
                                                         onValueChange = { rangeStart = it },
-                                                        placeholder = { Text("Desde", color = TextSecondary, fontSize = 12.sp) },
+                                                        placeholder = { Text("Ep Desde", color = TextSecondary, fontSize = 11.sp) },
                                                         singleLine = true,
                                                         shape = RoundedCornerShape(8.dp),
                                                         colors = OutlinedTextFieldDefaults.colors(
-                                                            focusedBorderColor = AccentRed,
+                                                            focusedBorderColor = PrimaryCyan,
                                                             unfocusedBorderColor = BorderColor,
                                                             focusedTextColor = Color.White,
                                                             unfocusedTextColor = Color.White,
                                                             focusedContainerColor = SurfaceDarkVariant,
                                                             unfocusedContainerColor = SurfaceDarkVariant
                                                         ),
-                                                        modifier = Modifier.weight(1f).height(50.dp)
+                                                        modifier = Modifier.weight(1f).height(46.dp)
                                                     )
                                                     OutlinedTextField(
                                                         value = rangeEnd,
                                                         onValueChange = { rangeEnd = it },
-                                                        placeholder = { Text("Hasta", color = TextSecondary, fontSize = 12.sp) },
+                                                        placeholder = { Text("Ep Hasta", color = TextSecondary, fontSize = 11.sp) },
                                                         singleLine = true,
                                                         shape = RoundedCornerShape(8.dp),
                                                         colors = OutlinedTextFieldDefaults.colors(
-                                                            focusedBorderColor = AccentRed,
+                                                            focusedBorderColor = PrimaryCyan,
                                                             unfocusedBorderColor = BorderColor,
                                                             focusedTextColor = Color.White,
                                                             unfocusedTextColor = Color.White,
                                                             focusedContainerColor = SurfaceDarkVariant,
                                                             unfocusedContainerColor = SurfaceDarkVariant
                                                         ),
-                                                        modifier = Modifier.weight(1f).height(50.dp)
+                                                        modifier = Modifier.weight(1f).height(46.dp)
                                                     )
                                                     Button(
                                                         onClick = {
                                                             val startVal = rangeStart.toIntOrNull()
                                                             val endVal = rangeEnd.toIntOrNull()
                                                             if (startVal != null && endVal != null && startVal <= endVal) {
-                                                                val episodesToDownload = info.episodes.filter { ep ->
+                                                                val rangeToDownload = info.episodes.filter { ep ->
                                                                     val num = ep.number.toInt()
                                                                     num in startVal..endVal
                                                                 }
-                                                                if (episodesToDownload.isNotEmpty()) {
-                                                                    Toast.makeText(context, "Encolando ${episodesToDownload.size} descargas...", Toast.LENGTH_SHORT).show()
-                                                                    episodesToDownload.forEach { ep ->
-                                                                        downloadEpisode(ep, info)
-                                                                    }
+                                                                if (rangeToDownload.isNotEmpty()) {
+                                                                    downloadBatch(rangeToDownload, info)
                                                                 } else {
-                                                                    Toast.makeText(context, "No hay episodios en ese rango", Toast.LENGTH_SHORT).show()
+                                                                    Toast.makeText(context, "No hay episodios en el rango indicado", Toast.LENGTH_SHORT).show()
                                                                 }
                                                             } else {
-                                                                Toast.makeText(context, "Rango inválido", Toast.LENGTH_SHORT).show()
+                                                                Toast.makeText(context, "Rango de episodios inválido", Toast.LENGTH_SHORT).show()
                                                             }
                                                         },
-                                                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan),
                                                         shape = RoundedCornerShape(8.dp),
                                                         modifier = Modifier.height(42.dp)
                                                     ) {
-                                                        Text("Descargar", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                        Text("Descargar Rango", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                                     }
                                                 }
                                             }
                                         }
+                                    }
+
+                                    item {
+                                        Spacer(modifier = Modifier.height(8.dp))
                                     }
 
                                     // Lista de Episodios
@@ -489,10 +600,28 @@ fun DetailsScreen(
                                         }
                                     } else {
                                         items(info.episodes) { episode ->
+                                            val isSelected = selectedEpisodeUrls.contains(episode.url)
                                             EpisodeRowItem(
                                                 episode = episode,
+                                                isSelectionMode = isSelectionMode,
+                                                isSelected = isSelected,
+                                                onToggleSelection = {
+                                                    if (isSelected) {
+                                                        selectedEpisodeUrls.remove(episode.url)
+                                                    } else {
+                                                        selectedEpisodeUrls.add(episode.url)
+                                                    }
+                                                },
                                                 onClick = {
-                                                    loadEpisodeStream(episode)
+                                                    if (isSelectionMode) {
+                                                        if (isSelected) {
+                                                            selectedEpisodeUrls.remove(episode.url)
+                                                        } else {
+                                                            selectedEpisodeUrls.add(episode.url)
+                                                        }
+                                                    } else {
+                                                        loadEpisodeStream(episode)
+                                                    }
                                                 },
                                                 onDownloadClick = {
                                                     downloadEpisode(episode, info)
@@ -504,7 +633,64 @@ fun DetailsScreen(
                             }
                         }
 
-                        // El Reproductor de Video (único nodo en la composición)
+                        // BARRA FLOTANTE EN MODO SELECCIÓN MÚLTIPLE
+                        if (isSelectionMode && !isFullscreen) {
+                            Surface(
+                                color = SurfaceDarkVariant,
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${selectedEpisodeUrls.size} seleccionados",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                if (selectedEpisodeUrls.size == info.episodes.size) {
+                                                    selectedEpisodeUrls.clear()
+                                                } else {
+                                                    selectedEpisodeUrls.clear()
+                                                    selectedEpisodeUrls.addAll(info.episodes.map { it.url })
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (selectedEpisodeUrls.size == info.episodes.size) "Deseleccionar" else "Marcar Todos",
+                                                color = PrimaryCyan
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                val selectedEps = info.episodes.filter { selectedEpisodeUrls.contains(it.url) }
+                                                downloadBatch(selectedEps, info)
+                                                isSelectionMode = false
+                                                selectedEpisodeUrls.clear()
+                                            },
+                                            enabled = selectedEpisodeUrls.isNotEmpty(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                                        ) {
+                                            Text("Descargar (${selectedEpisodeUrls.size})", color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // El Reproductor de Video
                         if (activeEpisode != null) {
                             val playerModifier = if (isFullscreen) {
                                 Modifier.fillMaxSize()
@@ -555,6 +741,88 @@ fun DetailsScreen(
 }
 
 @Composable
+fun EpisodeRowItem(
+    episode: EpisodeInfo,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelection: () -> Unit,
+    onClick: () -> Unit,
+    onDownloadClick: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) PrimaryCyan.copy(alpha = 0.15f) else SurfaceDark
+        ),
+        shape = RoundedCornerShape(8.dp),
+        border = if (isSelected) androidx.compose.foundation.BorderStroke(1.dp, PrimaryCyan) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onToggleSelection() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = PrimaryCyan,
+                        uncheckedColor = BorderColor
+                    )
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episode.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Presiona para reproducir",
+                    color = Color.Gray,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onDownloadClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDownward,
+                        contentDescription = "Descargar",
+                        tint = AccentRed,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Reproducir",
+                    tint = PrimaryCyan,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun PlayerControls(
     activeEpisode: EpisodeInfo,
     serversList: List<VideoServer>,
@@ -572,7 +840,6 @@ fun PlayerControls(
             .background(SurfaceDark)
             .padding(12.dp)
     ) {
-        // Fila de navegación
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -631,7 +898,6 @@ fun PlayerControls(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Lista de chips de Servidores
         if (serversList.isEmpty()) {
             Text(
                 text = "Buscando enlaces...",
@@ -728,7 +994,7 @@ fun WebViewVideoPlayer(
                                 val targetUri = Uri.parse(url)
                                 val newUri = Uri.parse(requestUrl)
                                 if (newUri.host != targetUri.host) {
-                                    return true // Bloquear redirects no deseados
+                                    return true
                                 }
                             }
                             return false
@@ -758,69 +1024,6 @@ fun WebViewVideoPlayer(
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(color = PrimaryCyan)
-            }
-        }
-    }
-}
-
-@Composable
-fun EpisodeRowItem(
-    episode: EpisodeInfo,
-    onClick: () -> Unit,
-    onDownloadClick: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = episode.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Presiona para reproducir en el reproductor superior",
-                    color = Color.Gray,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                IconButton(
-                    onClick = onDownloadClick,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowDownward,
-                        contentDescription = "Descargar",
-                        tint = AccentRed,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Reproducir",
-                    tint = PrimaryCyan,
-                    modifier = Modifier.size(28.dp)
-                )
             }
         }
     }

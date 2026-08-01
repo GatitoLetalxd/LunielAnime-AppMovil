@@ -71,6 +71,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET localFilePath = :filePath, status = :status, progress = 100 WHERE episodeUrl = :episodeUrl")
     suspend fun updateFilePath(episodeUrl: String, filePath: String, status: String)
 
+    @Query("UPDATE downloads SET status = :status, failedServers = CASE WHEN failedServers IS NULL OR failedServers = '' THEN :serverName ELSE failedServers || ',' || :serverName END WHERE episodeUrl = :episodeUrl")
+    suspend fun markFailedWithServer(episodeUrl: String, status: String, serverName: String)
+
     @Query("DELETE FROM downloads WHERE episodeUrl = :episodeUrl")
     suspend fun delete(episodeUrl: String)
 }

@@ -31,5 +31,7 @@ data class DownloadEntity(
     val animeUrl: String,
     val localFilePath: String?,
     val progress: Int,
-    val status: String // PENDING, DOWNLOADING, COMPLETED, FAILED
+    val status: String, // PENDING, DOWNLOADING, COMPLETED, FAILED
+    val lastServer: String? = null,
+    val failedServers: String? = null
 )

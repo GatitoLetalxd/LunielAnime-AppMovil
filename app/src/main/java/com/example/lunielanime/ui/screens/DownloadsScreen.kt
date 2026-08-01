@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -21,12 +22,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.lunielanime.data.db.DownloadEntity
 import com.example.lunielanime.ui.theme.*
+import com.example.lunielanime.ui.viewmodel.AnimeViewModel
 import com.example.lunielanime.ui.viewmodel.DownloadViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsScreen(
     downloadViewModel: DownloadViewModel,
+    animeViewModel: AnimeViewModel,
     onPlayLocalFile: (String) -> Unit
 ) {
     val downloads by downloadViewModel.downloads.collectAsState()
@@ -67,6 +70,9 @@ fun DownloadsScreen(
                         onPlayClick = {
                             download.localFilePath?.let { onPlayLocalFile(it) }
                         },
+                        onRetryClick = {
+                            downloadViewModel.retryDownloadWithSecondaryServer(download, animeViewModel)
+                        },
                         onDeleteClick = {
                             downloadViewModel.deleteDownload(download)
                         }
@@ -81,6 +87,7 @@ fun DownloadsScreen(
 fun DownloadRowItem(
     download: DownloadEntity,
     onPlayClick: () -> Unit,
+    onRetryClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     Card(
@@ -108,7 +115,7 @@ fun DownloadRowItem(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = download.episodeTitle,
+                        text = "${download.episodeTitle}${if (download.lastServer != null) " • ${download.lastServer}" else ""}",
                         color = TextSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -123,6 +130,13 @@ fun DownloadRowItem(
                             colors = IconButtonDefaults.iconButtonColors(contentColor = PrimaryCyan)
                         ) {
                             Icon(imageVector = Icons.Default.PlayArrow, contentDescription = "Reproducir")
+                        }
+                    } else if (download.status == "FAILED") {
+                        IconButton(
+                            onClick = onRetryClick,
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = PrimaryCyan)
+                        ) {
+                            Icon(imageVector = Icons.Default.Refresh, contentDescription = "Reintentar con otro servidor")
                         }
                     }
 
@@ -190,12 +204,20 @@ fun DownloadRowItem(
                     )
                 }
                 "FAILED" -> {
-                    Text(
-                        text = "Descarga fallida",
-                        color = TertiaryAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Column {
+                        Text(
+                            text = "Fallo la descarga con ${download.lastServer ?: "el servidor"}",
+                            color = TertiaryAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Toca el icono de recarga para reintentar con un servidor secundario",
+                            color = Color.Gray,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
                 "COMPLETED" -> {
                     Column {
@@ -206,9 +228,8 @@ fun DownloadRowItem(
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
-                        val fileName = "${download.episodeUrl.hashCode()}.mp4"
                         Text(
-                            text = "Ubicación: Android/data/com.example.lunielanime/files/Download/$fileName",
+                            text = "Guardado en: Almacenamiento/Download/LunielAnime/${download.animeTitle}/",
                             color = Color.Gray,
                             fontSize = 10.sp,
                             maxLines = 2,
