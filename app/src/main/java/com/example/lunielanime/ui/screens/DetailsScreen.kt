@@ -160,6 +160,8 @@ fun DetailsScreen(
         }
     }
 
+    var selectedLanguage by remember { mutableStateOf("sub") } // "sub" o "dub"
+
     val loadEpisodeStream: (EpisodeInfo) -> Unit = { episode ->
         activeEpisode = episode
         isLoadingServers = true
@@ -181,10 +183,9 @@ fun DetailsScreen(
             animeViewModel.getEpisodeLinks(episode.url)
                 .onSuccess { servers ->
                     serversList = servers
-                    selectedServer = servers.find { it.server.lowercase().contains("hls") && it.language == "sub" }
-                        ?: servers.find { it.server.lowercase().contains("hls") && it.language == "dub" }
-                        ?: servers.find { it.server.lowercase().contains("hls") }
-                        ?: DownloadServerResolver.selectBestServer(servers)
+                    selectedServer = DownloadServerResolver.selectBestServer(servers, selectedLanguage)
+                        ?: servers.find { it.language == selectedLanguage }
+                        ?: servers.firstOrNull()
                 }
                 .onFailure {
                     Toast.makeText(context, "Error al cargar servidores: ${it.message}", Toast.LENGTH_SHORT).show()
@@ -192,8 +193,6 @@ fun DetailsScreen(
             isLoadingServers = false
         }
     }
-
-    var selectedLanguage by remember { mutableStateOf("sub") } // "sub" o "dub"
 
     fun downloadEpisode(episode: EpisodeInfo, info: AnimeInfo, forceOverwrite: Boolean = false) {
         runWithPermissions {
@@ -1137,7 +1136,10 @@ fun WebViewVideoPlayer(
                     if (Hls.isSupported()) {
                       var hls = new Hls({
                         enableWorker: true,
-                        lowLatencyMode: true
+                        lowLatencyMode: true,
+                        xhrSetup: function(xhr, url) {
+                          xhr.withCredentials = false;
+                        }
                       });
                       hls.loadSource(videoSrc);
                       hls.attachMedia(video);
@@ -1152,9 +1154,11 @@ fun WebViewVideoPlayer(
                 </body>
                 </html>
             """.trimIndent()
-            webView.loadDataWithBaseURL("https://hls.player/", hlsHtml, "text/html", "UTF-8", null)
+            webView.loadDataWithBaseURL(targetUrl, hlsHtml, "text/html", "UTF-8", null)
         } else {
-            webView.loadUrl(targetUrl)
+            val headers = HashMap<String, String>()
+            headers["Referer"] = targetUrl
+            webView.loadUrl(targetUrl, headers)
         }
     }
 
