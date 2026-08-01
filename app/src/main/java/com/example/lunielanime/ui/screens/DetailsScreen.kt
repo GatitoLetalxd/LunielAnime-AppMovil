@@ -183,7 +183,9 @@ fun DetailsScreen(
             animeViewModel.getEpisodeLinks(episode.url)
                 .onSuccess { servers ->
                     serversList = servers
-                    selectedServer = DownloadServerResolver.selectBestServer(servers, selectedLanguage)
+                    // Para REPRODUCCIÓN ONLINE: Priorizar servidor HLS predeterminado
+                    selectedServer = servers.find { it.server.lowercase().contains("hls") && it.language == selectedLanguage }
+                        ?: servers.find { it.server.lowercase().contains("hls") }
                         ?: servers.find { it.language == selectedLanguage }
                         ?: servers.firstOrNull()
                 }
@@ -1115,7 +1117,7 @@ fun WebViewVideoPlayer(
     var isPageLoading by remember { mutableStateOf(true) }
 
     fun loadContent(webView: WebView, targetUrl: String) {
-        if (targetUrl.contains(".m3u8", ignoreCase = true)) {
+        if (targetUrl.endsWith(".m3u8", ignoreCase = true)) {
             val hlsHtml = """
                 <!DOCTYPE html>
                 <html>
@@ -1134,13 +1136,7 @@ fun WebViewVideoPlayer(
                     var video = document.getElementById('video');
                     var videoSrc = '$targetUrl';
                     if (Hls.isSupported()) {
-                      var hls = new Hls({
-                        enableWorker: true,
-                        lowLatencyMode: true,
-                        xhrSetup: function(xhr, url) {
-                          xhr.withCredentials = false;
-                        }
-                      });
+                      var hls = new Hls({ enableWorker: true });
                       hls.loadSource(videoSrc);
                       hls.attachMedia(video);
                       hls.on(Hls.Events.MANIFEST_PARSED, function() {
@@ -1156,9 +1152,24 @@ fun WebViewVideoPlayer(
             """.trimIndent()
             webView.loadDataWithBaseURL(targetUrl, hlsHtml, "text/html", "UTF-8", null)
         } else {
-            val headers = HashMap<String, String>()
-            headers["Referer"] = targetUrl
-            webView.loadUrl(targetUrl, headers)
+            // Cargar iframe embebido con referrerpolicy="no-referrer" identico a LunielAnime Web
+            val iframeHtml = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+                  <style>
+                    * { margin:0; padding:0; box-sizing:border-box; }
+                    body, html { width:100%; height:100%; background:#000; overflow:hidden; }
+                    iframe { width:100%; height:100%; border:none; }
+                  </style>
+                </head>
+                <body>
+                  <iframe src="$targetUrl" referrerpolicy="no-referrer" allowfullscreen allow="autoplay; encrypted-media"></iframe>
+                </body>
+                </html>
+            """.trimIndent()
+            webView.loadDataWithBaseURL(targetUrl, iframeHtml, "text/html", "UTF-8", null)
         }
     }
 
