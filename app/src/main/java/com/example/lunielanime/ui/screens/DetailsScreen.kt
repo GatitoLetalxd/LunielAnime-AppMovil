@@ -1115,6 +1115,49 @@ fun WebViewVideoPlayer(
     var loadedUrl by remember { mutableStateOf("") }
     var isPageLoading by remember { mutableStateOf(true) }
 
+    fun loadContent(webView: WebView, targetUrl: String) {
+        if (targetUrl.contains(".m3u8", ignoreCase = true)) {
+            val hlsHtml = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+                  <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+                  <style>
+                    * { margin:0; padding:0; box-sizing:border-box; }
+                    body, html { width:100%; height:100%; background:#000; overflow:hidden; }
+                    video { width:100%; height:100%; object-fit:contain; }
+                  </style>
+                </head>
+                <body>
+                  <video id="video" controls autoplay playsinline webkit-playsinline></video>
+                  <script>
+                    var video = document.getElementById('video');
+                    var videoSrc = '$targetUrl';
+                    if (Hls.isSupported()) {
+                      var hls = new Hls({
+                        enableWorker: true,
+                        lowLatencyMode: true
+                      });
+                      hls.loadSource(videoSrc);
+                      hls.attachMedia(video);
+                      hls.on(Hls.Events.MANIFEST_PARSED, function() {
+                        video.play().catch(function(e){ console.log(e); });
+                      });
+                    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                      video.src = videoSrc;
+                      video.play().catch(function(e){ console.log(e); });
+                    }
+                  </script>
+                </body>
+                </html>
+            """.trimIndent()
+            webView.loadDataWithBaseURL("https://hls.player/", hlsHtml, "text/html", "UTF-8", null)
+        } else {
+            webView.loadUrl(targetUrl)
+        }
+    }
+
     Box(
         modifier = modifier.background(Color.Black),
         contentAlignment = Alignment.Center
@@ -1135,7 +1178,6 @@ fun WebViewVideoPlayer(
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         allowFileAccess = true
-                        databaseEnabled = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                     }
@@ -1152,11 +1194,29 @@ fun WebViewVideoPlayer(
                         }
 
                         override fun shouldOverrideUrlLoading(view: WebView?, requestUrl: String?): Boolean {
-                            if (requestUrl != null && (requestUrl.startsWith("http") || requestUrl.startsWith("https"))) {
-                                val targetUri = Uri.parse(url)
-                                val newUri = Uri.parse(requestUrl)
-                                if (newUri.host != targetUri.host) {
-                                    return true
+                            if (requestUrl == null) return false
+
+                            // Permitir libremente listas de reproduccion HLS (.m3u8), segmentos (.ts) y dominios de video CDN
+                            if (requestUrl.endsWith(".m3u8", ignoreCase = true) || 
+                                requestUrl.endsWith(".ts", ignoreCase = true) || 
+                                requestUrl.contains("hls", ignoreCase = true) ||
+                                requestUrl.contains("cdn", ignoreCase = true)) {
+                                return false
+                            }
+
+                            // Bloquear esquemas de intencion no soportados por WebView (intent://, market://, etc.)
+                            if (!requestUrl.startsWith("http://") && !requestUrl.startsWith("https://")) {
+                                return true
+                            }
+
+                            // Permitir la carga interna y bloquear solo popups publicitaros a dominios ajenos
+                            val targetUri = Uri.parse(url)
+                            val newUri = Uri.parse(requestUrl)
+                            if (targetUri.host != null && newUri.host != null) {
+                                val targetHost = targetUri.host!!.replace("www.", "")
+                                val newHost = newUri.host!!.replace("www.", "")
+                                if (!newHost.contains(targetHost) && !targetHost.contains(newHost) && !url.contains(".m3u8")) {
+                                    return true // Bloquear redirects emergentes
                                 }
                             }
                             return false
@@ -1164,13 +1224,13 @@ fun WebViewVideoPlayer(
                     }
 
                     webChromeClient = WebChromeClient()
-                    loadUrl(url)
+                    loadContent(this, url)
                     loadedUrl = url
                 }
             },
             update = { webView ->
                 if (loadedUrl != url) {
-                    webView.loadUrl(url)
+                    loadContent(webView, url)
                     loadedUrl = url
                     isPageLoading = true
                 }
