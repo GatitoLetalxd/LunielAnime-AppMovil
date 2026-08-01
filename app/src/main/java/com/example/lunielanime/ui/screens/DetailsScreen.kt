@@ -191,24 +191,27 @@ fun DetailsScreen(
         }
     }
 
+    var selectedLanguage by remember { mutableStateOf("sub") } // "sub" o "dub"
+
     fun downloadEpisode(episode: EpisodeInfo, info: AnimeInfo) {
         runWithPermissions {
             scope.launch {
                 Toast.makeText(context, "Buscando servidor para ${episode.title}...", Toast.LENGTH_SHORT).show()
                 animeViewModel.getEpisodeLinks(episode.url)
                     .onSuccess { servers ->
-                        val preferred = DownloadServerResolver.selectBestServer(servers)
+                        val preferred = DownloadServerResolver.selectBestServer(servers, selectedLanguage)
 
                         if (preferred != null) {
+                            val langTag = if (preferred.language.equals("dub", ignoreCase = true)) "DUB" else "SUB"
                             downloadViewModel.startDownload(
                                 episodeUrl = episode.url,
                                 animeTitle = info.title,
                                 episodeTitle = episode.title,
                                 animeUrl = animeUrl,
                                 streamUrl = preferred.url,
-                                serverName = preferred.server
+                                serverName = "${preferred.server} ($langTag)"
                             )
-                            Toast.makeText(context, "Descarga encolada (${preferred.server}): ${episode.title}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Descarga encolada ($langTag - ${preferred.server}): ${episode.title}", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Servidores no disponibles para descarga", Toast.LENGTH_SHORT).show()
                         }
@@ -228,15 +231,16 @@ fun DetailsScreen(
                 episodesToDownload.forEach { ep ->
                     animeViewModel.getEpisodeLinks(ep.url)
                         .onSuccess { servers ->
-                            val preferred = DownloadServerResolver.selectBestServer(servers)
+                            val preferred = DownloadServerResolver.selectBestServer(servers, selectedLanguage)
                             if (preferred != null) {
+                                val langTag = if (preferred.language.equals("dub", ignoreCase = true)) "DUB" else "SUB"
                                 downloadViewModel.startDownload(
                                     episodeUrl = ep.url,
                                     animeTitle = info.title,
                                     episodeTitle = ep.title,
                                     animeUrl = animeUrl,
                                     streamUrl = preferred.url,
-                                    serverName = preferred.server
+                                    serverName = "${preferred.server} ($langTag)"
                                 )
                             }
                         }
@@ -515,69 +519,57 @@ fun DetailsScreen(
 
                                                 Spacer(modifier = Modifier.height(10.dp))
 
-                                                // CAMPOS 3: Descargar por Rango (Desde / Hasta)
+                                                // SELECTOR DE IDIOMA DE DESCARGA (SUB vs DUB)
+                                                Text(
+                                                    text = "Idioma preferido de descarga:",
+                                                    color = TextSecondary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(bottom = 6.dp)
+                                                )
+
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    OutlinedTextField(
-                                                        value = rangeStart,
-                                                        onValueChange = { rangeStart = it },
-                                                        placeholder = { Text("Ep Desde", color = TextSecondary, fontSize = 11.sp) },
-                                                        singleLine = true,
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        colors = OutlinedTextFieldDefaults.colors(
-                                                            focusedBorderColor = PrimaryCyan,
-                                                            unfocusedBorderColor = BorderColor,
-                                                            focusedTextColor = Color.White,
-                                                            unfocusedTextColor = Color.White,
-                                                            focusedContainerColor = SurfaceDarkVariant,
-                                                            unfocusedContainerColor = SurfaceDarkVariant
+                                                    FilterChip(
+                                                        selected = selectedLanguage == "sub",
+                                                        onClick = { selectedLanguage = "sub" },
+                                                        label = { Text("Sub Español", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = PrimaryCyan,
+                                                            selectedLabelColor = Color.Black,
+                                                            containerColor = SurfaceDarkVariant,
+                                                            labelColor = Color.White
                                                         ),
-                                                        modifier = Modifier.weight(1f).height(46.dp)
-                                                    )
-                                                    OutlinedTextField(
-                                                        value = rangeEnd,
-                                                        onValueChange = { rangeEnd = it },
-                                                        placeholder = { Text("Ep Hasta", color = TextSecondary, fontSize = 11.sp) },
-                                                        singleLine = true,
                                                         shape = RoundedCornerShape(8.dp),
-                                                        colors = OutlinedTextFieldDefaults.colors(
-                                                            focusedBorderColor = PrimaryCyan,
-                                                            unfocusedBorderColor = BorderColor,
-                                                            focusedTextColor = Color.White,
-                                                            unfocusedTextColor = Color.White,
-                                                            focusedContainerColor = SurfaceDarkVariant,
-                                                            unfocusedContainerColor = SurfaceDarkVariant
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+
+                                                    FilterChip(
+                                                        selected = selectedLanguage == "dub",
+                                                        onClick = { selectedLanguage = "dub" },
+                                                        label = { Text("Latino / Doblado", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = PrimaryCyan,
+                                                            selectedLabelColor = Color.Black,
+                                                            containerColor = SurfaceDarkVariant,
+                                                            labelColor = Color.White
                                                         ),
-                                                        modifier = Modifier.weight(1f).height(46.dp)
-                                                    )
-                                                    Button(
-                                                        onClick = {
-                                                            val startVal = rangeStart.toIntOrNull()
-                                                            val endVal = rangeEnd.toIntOrNull()
-                                                            if (startVal != null && endVal != null && startVal <= endVal) {
-                                                                val rangeToDownload = info.episodes.filter { ep ->
-                                                                    val num = ep.number.toInt()
-                                                                    num in startVal..endVal
-                                                                }
-                                                                if (rangeToDownload.isNotEmpty()) {
-                                                                    downloadBatch(rangeToDownload, info)
-                                                                } else {
-                                                                    Toast.makeText(context, "No hay episodios en el rango indicado", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                            } else {
-                                                                Toast.makeText(context, "Rango de episodios inválido", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        },
-                                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan),
                                                         shape = RoundedCornerShape(8.dp),
-                                                        modifier = Modifier.height(42.dp)
-                                                    ) {
-                                                        Text("Descargar Rango", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                                    }
+                                                        modifier = Modifier.weight(1f)
+                                                    )
                                                 }
+
+                                                Spacer(modifier = Modifier.height(4.dp))
+
+                                                Text(
+                                                    text = if (selectedLanguage == "dub") 
+                                                        "• Priorizar audio Latino. Si no hay doblaje disponible, se descargará en Sub Español."
+                                                        else "• Se buscarán servidores con audio en Sub Español.",
+                                                    color = Color.Gray,
+                                                    fontSize = 10.sp
+                                                )
                                             }
                                         }
                                     }

@@ -78,7 +78,7 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
             animeViewModel.getEpisodeLinks(download.episodeUrl)
                 .onSuccess { servers ->
                     val failedList = download.failedServers?.split(",")?.map { it.trim() } ?: emptyList()
-                    val secondaryServer = DownloadServerResolver.selectBestServer(servers, failedList)
+                    val secondaryServer = DownloadServerResolver.selectBestServer(servers, preferredLanguage = "sub", failedServers = failedList)
 
                     if (secondaryServer != null) {
                         Toast.makeText(
