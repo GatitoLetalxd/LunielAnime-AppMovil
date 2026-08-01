@@ -73,9 +73,10 @@ class DownloadWorker(
                 .followSslRedirects(true)
                 .build()
 
+            val variant = if (serverName.contains("DUB", ignoreCase = true)) "DUB" else "SUB"
             val encodedEpisodeUrl = URLEncoder.encode(episodeUrl, "UTF-8")
             val encodedServer = URLEncoder.encode(serverName, "UTF-8")
-            val proxyUrl = "${RetrofitClient.BASE_URL}/api/v1/anime/stream-download?url=$encodedEpisodeUrl&server=$encodedServer"
+            val proxyUrl = "${RetrofitClient.BASE_URL}/api/v1/anime/stream-download?url=$encodedEpisodeUrl&variant=$variant&server=$encodedServer"
 
             var response: Response? = null
 

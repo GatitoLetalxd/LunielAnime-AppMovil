@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SkipNext
@@ -80,12 +82,12 @@ fun DetailsScreen(
     val context = LocalContext.current
     val activity = remember(context) { context as? Activity }
 
-    var rangeStart by remember { mutableStateOf("") }
-    var rangeEnd by remember { mutableStateOf("") }
-
     // Estados para Selección Múltiple
     var isSelectionMode by remember { mutableStateOf(false) }
     val selectedEpisodeUrls = remember { mutableStateListOf<String>() }
+
+    // Estado para alerta de capítulo ya descargado
+    var episodeToReplace by remember { mutableStateOf<Pair<EpisodeInfo, AnimeInfo>?>(null) }
 
     // Estados del reproductor integrado
     var activeEpisode by remember { mutableStateOf<EpisodeInfo?>(null) }
@@ -193,9 +195,24 @@ fun DetailsScreen(
 
     var selectedLanguage by remember { mutableStateOf("sub") } // "sub" o "dub"
 
-    fun downloadEpisode(episode: EpisodeInfo, info: AnimeInfo) {
+    fun downloadEpisode(episode: EpisodeInfo, info: AnimeInfo, forceOverwrite: Boolean = false) {
         runWithPermissions {
             scope.launch {
+                if (!forceOverwrite) {
+                    val existing = downloadViewModel.getExistingDownload(episode.url)
+                    if (existing != null && existing.status == "COMPLETED") {
+                        episodeToReplace = Pair(episode, info)
+                        return@launch
+                    }
+                }
+
+                if (forceOverwrite) {
+                    val existing = downloadViewModel.getExistingDownload(episode.url)
+                    if (existing != null) {
+                        downloadViewModel.deleteDownload(existing)
+                    }
+                }
+
                 Toast.makeText(context, "Buscando servidor para ${episode.title}...", Toast.LENGTH_SHORT).show()
                 animeViewModel.getEpisodeLinks(episode.url)
                     .onSuccess { servers ->
@@ -447,7 +464,7 @@ fun DetailsScreen(
                                         }
                                     }
 
-                                    // PANEL DE DESCARGAS (Botón Descargar Todo, Modo Selección, Rango)
+                                    // PANEL DE DESCARGAS (Botón Descargar Todo, Modo Selección y Selector de Idioma)
                                     if (info.episodes.isNotEmpty()) {
                                         item {
                                             Column(
@@ -560,16 +577,6 @@ fun DetailsScreen(
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                 }
-
-                                                Spacer(modifier = Modifier.height(4.dp))
-
-                                                Text(
-                                                    text = if (selectedLanguage == "dub") 
-                                                        "• Priorizar audio Latino. Si no hay doblaje disponible, se descargará en Sub Español."
-                                                        else "• Se buscarán servidores con audio en Sub Español.",
-                                                    color = Color.Gray,
-                                                    fontSize = 10.sp
-                                                )
                                             }
                                         }
                                     }
@@ -680,6 +687,49 @@ fun DetailsScreen(
                                     }
                                 }
                             }
+                        }
+
+                        // DIÁLOGO DE CONFIRMACIÓN PARA REEMPLAZAR DESCARGA EXISTENTE
+                        if (episodeToReplace != null) {
+                            val epPair = episodeToReplace!!
+                            AlertDialog(
+                                onDismissRequest = { episodeToReplace = null },
+                                containerColor = SurfaceDark,
+                                title = {
+                                    Text(
+                                        text = "Capítulo ya descargado",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "El capítulo '${epPair.first.title}' ya se encuentra descargado en tu dispositivo. ¿Deseas eliminar el archivo existente y reemplazarlo?",
+                                        color = TextSecondary,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            val (ep, info) = epPair
+                                            episodeToReplace = null
+                                            downloadEpisode(ep, info, forceOverwrite = true)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                                    ) {
+                                        Text("Reemplazar", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { episodeToReplace = null }
+                                    ) {
+                                        Text("Cancelar", color = PrimaryCyan)
+                                    }
+                                }
+                            )
                         }
 
                         // El Reproductor de Video
@@ -826,6 +876,16 @@ fun PlayerControls(
     sortedEpisodes: List<EpisodeInfo>,
     currentIdx: Int
 ) {
+    var isSubExpanded by remember { mutableStateOf(true) }
+    var isDubExpanded by remember { mutableStateOf(true) }
+
+    val subServers = remember(serversList) {
+        serversList.filter { it.language == "sub" || it.language.isNullOrBlank() }
+    }
+    val dubServers = remember(serversList) {
+        serversList.filter { it.language == "dub" }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -878,58 +938,168 @@ fun PlayerControls(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "Servidor de Streaming:",
+            text = "Servidores de Streaming Online",
             color = TextSecondary,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         if (serversList.isEmpty()) {
             Text(
-                text = "Buscando enlaces...",
+                text = "Buscando servidores de video...",
                 color = Color.Gray,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
             )
         } else {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(serversList) { server ->
-                    val isSelected = selectedServer?.url == server.url
-                    val borderCol = if (isSelected) PrimaryCyan else BorderColor
-                    val bgCol = if (isSelected) PrimaryCyan.copy(alpha = 0.15f) else SurfaceDarkVariant
-                    val textCol = if (isSelected) PrimaryCyan else Color.White
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // SECCIÓN 1: SUBTITULADO ESPAÑOL
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDarkVariant),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isSubExpanded = !isSubExpanded }
+                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "💬 Subtitulado Español (${subServers.size})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Icon(
+                                imageVector = if (isSubExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Desplegar Subtitulado",
+                                tint = PrimaryCyan
+                            )
+                        }
 
-                    val label = when (server.language) {
-                        "sub" -> "${server.server.uppercase()} (SUB)"
-                        "dub" -> "${server.server.uppercase()} (DUB)"
-                        else -> server.server.uppercase()
+                        if (isSubExpanded) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (subServers.isEmpty()) {
+                                Text(
+                                    text = "No hay servidores subtitulados disponibles",
+                                    color = Color.Gray,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)
+                                )
+                            } else {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(vertical = 2.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(subServers) { server ->
+                                        val isSelected = selectedServer?.url == server.url
+                                        val borderCol = if (isSelected) PrimaryCyan else BorderColor
+                                        val bgCol = if (isSelected) PrimaryCyan.copy(alpha = 0.2f) else BackgroundDark
+                                        val textCol = if (isSelected) PrimaryCyan else Color.White
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(bgCol)
+                                                .border(1.dp, borderCol, RoundedCornerShape(6.dp))
+                                                .clickable { onServerSelected(server) }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "${server.server.uppercase()} (Subtitulado)",
+                                                color = textCol,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
 
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(bgCol)
-                            .border(1.dp, borderCol, RoundedCornerShape(8.dp))
-                            .clickable { onServerSelected(server) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = textCol,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                // SECCIÓN 2: LATINO DOBLADO
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDarkVariant),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isDubExpanded = !isDubExpanded }
+                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "🇲🇽 Latino Doblado (${dubServers.size})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Icon(
+                                imageVector = if (isDubExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Desplegar Doblado",
+                                tint = PrimaryCyan
+                            )
+                        }
+
+                        if (isDubExpanded) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (dubServers.isEmpty()) {
+                                Text(
+                                    text = "No hay servidores doblados en latino para este capítulo",
+                                    color = Color.Gray,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)
+                                )
+                            } else {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(vertical = 2.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(dubServers) { server ->
+                                        val isSelected = selectedServer?.url == server.url
+                                        val borderCol = if (isSelected) PrimaryCyan else BorderColor
+                                        val bgCol = if (isSelected) PrimaryCyan.copy(alpha = 0.2f) else BackgroundDark
+                                        val textCol = if (isSelected) PrimaryCyan else Color.White
+
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(bgCol)
+                                                .border(1.dp, borderCol, RoundedCornerShape(6.dp))
+                                                .clickable { onServerSelected(server) }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "${server.server.uppercase()} (Latino Doblado)",
+                                                color = textCol,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

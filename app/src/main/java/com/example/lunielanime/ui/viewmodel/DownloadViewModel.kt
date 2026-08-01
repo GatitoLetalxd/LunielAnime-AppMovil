@@ -28,6 +28,10 @@ class DownloadViewModel(application: Application) : AndroidViewModel(application
         initialValue = emptyList()
     )
 
+    suspend fun getExistingDownload(episodeUrl: String): DownloadEntity? {
+        return downloadDao.getDownload(episodeUrl)
+    }
+
     fun startDownload(
         episodeUrl: String,
         animeTitle: String,
